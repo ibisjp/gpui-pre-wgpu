@@ -262,6 +262,8 @@ struct OffscreenTexture {
     size: (u32, u32),
     /// The size of the pass drawn in it, in its top left corner.
     content: (u32, u32),
+    /// The graphics memory the texture takes, recorded for the application (issue #323).
+    _lease: gpui::gpu_memory::Lease,
 }
 
 impl WgpuResources {
@@ -1696,6 +1698,7 @@ impl WgpuRenderer {
                 view: view.clone(),
                 size,
                 content,
+                _lease: gpui::gpu_memory::lease(gpui::gpu_memory::Kind::Offscreen, size.0.max(1) as usize * size.1.max(1) as usize * 4),
             },
         );
         view
