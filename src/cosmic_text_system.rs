@@ -336,6 +336,35 @@ impl PlatformTextSystem for CosmicTextSystem {
         Some((data, index))
     }
 
+    /// The font file reduced to the tables asked for (modified by ibis inc., K0068): cut from the data the font database holds (a mapping of the file, for an installed font), so
+    /// that no copy of the whole file (a CJK typeface's is 40 MB and more) is made, as `font_data` does.
+    fn font_tables(&self, font_id: FontId, tags: &[[u8; 4]]) -> Option<(Arc<Vec<u8>>, u32)> {
+        let state = self.0.read();
+        let font = state.loaded_fonts.get(font_id.0)?.font.clone();
+        let index = state.font_system.db().face(font.id())?.index;
+        let bytes = font.data();
+        sfnt_of_tables(&|at, len| bytes.get(at..at.checked_add(len)?).map(<[u8]>::to_vec), index, tags).map(|data| (Arc::new(data), 0))
+    }
+
+    /// The file an installed font comes from and its index in it (modified by ibis inc., K0068); none for a font that was added from memory, and in the browser.
+    fn font_file(&self, font_id: FontId) -> Option<(std::path::PathBuf, u32)> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let state = self.0.read();
+            let font = state.loaded_fonts.get(font_id.0)?.font.clone();
+            let face = state.font_system.db().face(font.id())?;
+            match &face.source {
+                cosmic_text::fontdb::Source::File(path) | cosmic_text::fontdb::Source::SharedFile(path, _) => Some((path.clone(), face.index)),
+                cosmic_text::fontdb::Source::Binary(_) => None,
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = font_id;
+            None
+        }
+    }
+
     fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
         let lock = self.0.read();
         let glyph_metrics = lock.loaded_font(font_id).font.as_swash().glyph_metrics(&[]);
@@ -1389,6 +1418,53 @@ fn check_is_known_emoji_font(postscript_name: &str) -> bool {
     // Modified by ibis inc. (ibisOffice K0066): Apple Color Emoji (sbix) and Segoe UI Emoji (COLR) too. Only "NotoColorEmoji" was known, so a glyph of the
     // others was rasterised without the colour sources (`render_glyph_image`) and an emoji was not drawn on iOS.
     matches!(postscript_name, "NotoColorEmoji" | "AppleColorEmoji" | "SegoeUIEmoji")
+}
+
+/// A font file (the `index`th font when it is a collection) reduced to the tables with the tags asked for, as an sfnt of one font (modified by ibis inc., K0068): its header,
+/// a directory of the tables the font has among them (in the order of the tags: readers look a table up by binary search), and their bytes. `read(offset, length)` reads
+/// from the file where it is. A table of 64 MB or more is left out. This is the same function as `sfnt_of_tables` of the macOS fork (`gpui-pre-macos`, `text_system.rs`).
+fn sfnt_of_tables(read: &dyn Fn(usize, usize) -> Option<Vec<u8>>, index: u32, tags: &[[u8; 4]]) -> Option<Vec<u8>> {
+    let u32_of = |b: &[u8], at: usize| b.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let head = read(0, 12)?;
+    let face = if head.starts_with(b"ttcf") {
+        if index >= u32_of(&head, 8)? {
+            return None;
+        }
+        u32_of(&read(12 + 4 * index as usize, 4)?, 0)? as usize
+    } else {
+        0
+    };
+    let header = read(face, 12)?;
+    let count = u16::from_be_bytes([header[4], header[5]]) as usize;
+    let records = read(face + 12, 16 * count)?;
+    let mut found: Vec<([u8; 4], u32, Vec<u8>)> = Vec::new();
+    for tag in tags {
+        let Some(record) = (0..count).map(|i| &records[16 * i..16 * i + 16]).find(|r| &r[..4] == tag) else { continue };
+        let (checksum, offset, length) = (u32_of(record, 4)?, u32_of(record, 8)? as usize, u32_of(record, 12)? as usize);
+        if length >= 64 << 20 {
+            continue;
+        }
+        found.push((*tag, checksum, read(offset, length)?));
+    }
+    found.sort_by_key(|(tag, _, _)| *tag);
+    let directory_end = 12 + 16 * found.len();
+    let mut out = Vec::new();
+    out.extend_from_slice(&header[..4]);
+    out.extend_from_slice(&(found.len() as u16).to_be_bytes());
+    out.extend_from_slice(&[0; 6]);
+    let mut body_at = directory_end;
+    for (tag, checksum, bytes) in &found {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&checksum.to_be_bytes());
+        out.extend_from_slice(&(body_at as u32).to_be_bytes());
+        out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        body_at += bytes.len().div_ceil(4) * 4;
+    }
+    for (_, _, bytes) in &found {
+        out.extend_from_slice(bytes);
+        out.resize(out.len().div_ceil(4) * 4, 0);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
