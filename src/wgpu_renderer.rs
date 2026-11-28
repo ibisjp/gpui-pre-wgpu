@@ -513,6 +513,8 @@ impl WgpuRenderer {
 
         let device = Arc::clone(&context.device);
         let max_texture_size = device.limits().max_texture_dimension_2d;
+        // Said to the application, which makes no image over it (issue #323).
+        gpui::gpu_memory::set_max_texture_size(max_texture_size);
 
         let requested_width = config.size.width.0 as u32;
         let requested_height = config.size.height.0 as u32;
