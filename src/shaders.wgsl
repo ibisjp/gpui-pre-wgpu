@@ -84,7 +84,8 @@ fn fs_textured_quad(input: TexturedQuadVarying) -> @location(0) vec4<f32> {
 struct TexturedMeshVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) texture_position: vec2<f32>,
-    @location(1) @interpolate(flat) color_params: vec2<f32>,
+    // (opacity, shade): the shade is each vertex's own, interpolated across the triangle (ibis #88); the opacity is the same at the three.
+    @location(1) color_params: vec2<f32>,
     @location(2) @interpolate(flat) content_mask: vec4<f32>,
 }
 

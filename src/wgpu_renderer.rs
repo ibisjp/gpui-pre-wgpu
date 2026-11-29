@@ -2013,8 +2013,8 @@ impl WgpuRenderer {
             let t = &mesh.transform;
             let mask = mesh.content_mask.bounds;
             let content_mask = [mask.origin.x.0, mask.origin.y.0, mask.size.width.0, mask.size.height.0];
-            let color_params = [mesh.opacity, mesh.shade];
             for v in mesh.vertices.iter() {
+                let color_params = [mesh.opacity, mesh.shade * v.shade];
                 let x = v.position[0];
                 let y = v.position[1];
                 let z = v.position[2];
