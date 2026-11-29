@@ -1408,6 +1408,8 @@ struct PolychromeSprite {
     color_kind: u32,
     color_params: array<f32, 12>,
     color_pad: u32,
+    shape_start: u32,
+    shape_count: u32,
     bounds: Bounds,
     content_mask: Bounds,
     corner_radii: Corners,
