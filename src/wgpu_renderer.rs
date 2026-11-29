@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-11-29): the mesh pipelines' layout has the sprite texture at group 2, where the shader reads it (it was at group 1 since the meshes were batched).
 // Modified by ibis inc. for ibisOffice (2026-11-23): `read_back_pass` (the pixels of an offscreen pass for `Window::read_back_offscreen`).
 // Modified by ibis inc. for ibisOffice (2026-11-08): offscreen passes and textured quads (a texture drawn through a 4x4 transform), on the storage-buffer and the WebGL2 paths alike.
 // Modified by ibis inc. for ibisOffice (2026-10-14): a renderer can draw into a texture instead of a window's surface; added `WgpuHeadlessRenderer` (drawing scenes into images without a window).
@@ -1251,7 +1252,8 @@ impl WgpuRenderer {
         let mesh_pipeline = |name: &str, cull: Option<wgpu::Face>| {
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(&format!("{name}_layout")),
-                bind_group_layouts: &[Some(&layouts.globals), Some(&layouts.texture)],
+                // The shader's sprite texture is `@group(2)` (the one declaration every pipeline shares): group 1 is not used by the mesh shaders (the vertices come from the vertex buffer).
+                bind_group_layouts: &[Some(&layouts.globals), None, Some(&layouts.texture)],
                 immediate_size: 0,
             });
             let vertex_attributes = [
@@ -2078,7 +2080,7 @@ impl WgpuRenderer {
             }
             if last_texture != Some(run.texture_id) {
                 if let Some(texture) = texture_bind_groups.get(&run.texture_id) {
-                    pass.set_bind_group(1, texture, &[]);
+                    pass.set_bind_group(2, texture, &[]);
                 }
                 last_texture = Some(run.texture_id);
             }
