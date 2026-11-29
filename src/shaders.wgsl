@@ -1464,6 +1464,12 @@ fn apply_color_transform(kind: u32, p: array<f32, 12>, sample: vec4<f32>) -> vec
         out_rgb += vec3<f32>(p[9], p[10], p[11]) * sample.a;
         return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(sample.a)), sample.a);
     }
+    if (kind == 2u) {
+        // An opacity from the color: the weighted sum of red, green, blue and a constant, kept between 0 and 1, multiplies the alpha.
+        // (Only the opacity changes, as the sprite's own opacity does: the colors are as they are.)
+        let m = saturate(p[0] * sample.r + p[1] * sample.g + p[2] * sample.b + p[3]);
+        return vec4<f32>(sample.rgb, sample.a * m);
+    }
     return sample;
 }
 
