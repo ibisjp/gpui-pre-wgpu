@@ -1469,13 +1469,17 @@ fn apply_color_transform(kind: u32, p: array<f32, 12>, sample: vec4<f32>) -> vec
 
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
-    let sample = textureSample(t_sprite, s_sprite, input.tile_position);
+    let sprite = load_poly_sprite(input.sprite_id);
+    // Not outside the tile's own texels (half a texel in): a picture enlarged, or a turned one's edge, does not take the neighbouring tile's colors (ibis K0119).
+    let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
+    let tile_min = (vec2<f32>(sprite.tile.bounds.origin) + vec2<f32>(0.5)) / atlas_size;
+    let tile_max = (vec2<f32>(sprite.tile.bounds.origin) + vec2<f32>(sprite.tile.bounds.size) - vec2<f32>(0.5)) / atlas_size;
+    let sample = textureSample(t_sprite, s_sprite, clamp(input.tile_position, tile_min, max(tile_min, tile_max)));
     // Alpha clip after using the derivatives.
     if (any(input.clip_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
     }
 
-    let sprite = load_poly_sprite(input.sprite_id);
     var pixel = input.position.xy;
     if (sprite.rotation != 0.0) {
         let center = sprite.bounds.origin + vec2<f32>(sprite.bounds.size) * 0.5;
