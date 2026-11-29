@@ -1396,9 +1396,11 @@ fn fs_mono_sprite_raw(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
 
 struct PolychromeSprite {
     order: u32,
-    pad: u32,
+    flip: u32,
     grayscale: u32,
     opacity: f32,
+    rotation: f32,
+    rotation_pad: u32,
     bounds: Bounds,
     content_mask: Bounds,
     corner_radii: Corners,
@@ -1418,11 +1420,27 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
     let sprite = load_poly_sprite(instance_id);
 
+    // A turned sprite is drawn on a quad one pixel wider on every side, so its edges can be smoothed (ibis K0119).
+    let size = vec2<f32>(sprite.bounds.size);
+    let center = sprite.bounds.origin + size * 0.5;
+    var unit_vertex_wide = unit_vertex;
+    var position = unit_vertex * size + sprite.bounds.origin;
+    if (sprite.rotation != 0.0) {
+        unit_vertex_wide = (unit_vertex * (size + vec2<f32>(2.0)) - vec2<f32>(1.0)) / size;
+        let local = sprite.bounds.origin + unit_vertex_wide * size - center;
+        let s = sin(sprite.rotation);
+        let c = cos(sprite.rotation);
+        position = center + vec2<f32>(local.x * c - local.y * s, local.x * s + local.y * c);
+    }
+    var unit_tile = unit_vertex_wide;
+    if ((sprite.flip & 1u) != 0u) { unit_tile.x = 1.0 - unit_tile.x; }
+    if ((sprite.flip & 2u) != 0u) { unit_tile.y = 1.0 - unit_tile.y; }
+
     var out = PolySpriteVarying();
-    out.position = to_device_position(unit_vertex, sprite.bounds);
-    out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+    out.position = to_device_position_impl(position);
+    out.tile_position = to_tile_position(unit_tile, sprite.tile);
     out.sprite_id = instance_id;
-    out.clip_distances = distance_from_clip_rect(unit_vertex, sprite.bounds, sprite.content_mask);
+    out.clip_distances = distance_from_clip_rect_impl(position, sprite.content_mask);
     return out;
 }
 
@@ -1435,7 +1453,15 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     }
 
     let sprite = load_poly_sprite(input.sprite_id);
-    let distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
+    var pixel = input.position.xy;
+    if (sprite.rotation != 0.0) {
+        let center = sprite.bounds.origin + vec2<f32>(sprite.bounds.size) * 0.5;
+        let local = pixel - center;
+        let s = sin(-sprite.rotation);
+        let c = cos(-sprite.rotation);
+        pixel = center + vec2<f32>(local.x * c - local.y * s, local.x * s + local.y * c);
+    }
+    let distance = quad_sdf(pixel, sprite.bounds, sprite.corner_radii);
 
     var color = sample;
     if (sprite.grayscale != 0u) {
