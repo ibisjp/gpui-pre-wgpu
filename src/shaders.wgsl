@@ -1472,6 +1472,22 @@ fn apply_color_transform(kind: u32, p: array<f32, 12>, sample: vec4<f32>) -> vec
         let m = saturate(p[0] * sample.r + p[1] * sample.g + p[2] * sample.b + p[3]);
         return vec4<f32>(sample.rgb, sample.a * m);
     }
+    if (kind == 3u) {
+        // A CMYK press's look (see `ColorTransform::cmyk`): split into the four inks, keep them to the ink limit, make the colors again on the paper.
+        let cmy = vec3<f32>(1.0) - sample.rgb;
+        var k = saturate(p[0]) * min(cmy.x, min(cmy.y, cmy.z));
+        let d = max(1.0 - k, 1e-6);
+        var ink = (cmy - vec3<f32>(k)) / d;
+        let total = ink.x + ink.y + ink.z + k;
+        if (total > p[1] && total > 1e-6) {
+            let f = max(p[1] / total, 0.0);
+            ink = ink * f;
+            k = k * f;
+        }
+        let lift = saturate(p[5]);
+        let paper = vec3<f32>(p[2], p[3], p[4]);
+        return vec4<f32>(vec3<f32>(lift) + (1.0 - lift) * paper * (vec3<f32>(1.0) - ink) * (1.0 - k), sample.a);
+    }
     return sample;
 }
 
