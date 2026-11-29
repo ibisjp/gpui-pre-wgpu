@@ -1405,6 +1405,9 @@ struct PolychromeSprite {
     uv_top: f32,
     uv_width: f32,
     uv_height: f32,
+    color_kind: u32,
+    color_params: array<f32, 12>,
+    color_pad: u32,
     bounds: Bounds,
     content_mask: Bounds,
     corner_radii: Corners,
@@ -1449,6 +1452,21 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     return out;
 }
 
+// The color transform of a picture: a kind and its coefficients (ibis K0119 stage 3). A new transform is a new case here.
+fn apply_color_transform(kind: u32, p: array<f32, 12>, sample: vec4<f32>) -> vec4<f32> {
+    if (kind == 1u) {
+        // A 3 x 3 matrix (rows) and an offset; the colors are premultiplied by the alpha, so the offset is too.
+        let rgb = sample.rgb;
+        var out_rgb = vec3<f32>(
+            p[0] * rgb.x + p[1] * rgb.y + p[2] * rgb.z,
+            p[3] * rgb.x + p[4] * rgb.y + p[5] * rgb.z,
+            p[6] * rgb.x + p[7] * rgb.y + p[8] * rgb.z);
+        out_rgb += vec3<f32>(p[9], p[10], p[11]) * sample.a;
+        return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(sample.a)), sample.a);
+    }
+    return sample;
+}
+
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     let sample = textureSample(t_sprite, s_sprite, input.tile_position);
@@ -1473,6 +1491,7 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
         let grayscale = dot(color.rgb, GRAYSCALE_FACTORS);
         color = vec4<f32>(vec3<f32>(grayscale), sample.a);
     }
+    color = apply_color_transform(sprite.color_kind, sprite.color_params, color);
     return blend_color(color, sprite.opacity * saturate(0.5 - distance));
 }
 

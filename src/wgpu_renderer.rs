@@ -2863,11 +2863,13 @@ mod tests {
         assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);
         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 28 * 4);
-        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 30 * 4);
+        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 44 * 4);
         // offsets the shaders (WGSL, HLSL, Metal) rely on (ibis K0119)
         assert_eq!(std::mem::offset_of!(PolychromeSprite, rotation), 4 * 4);
-        assert_eq!(std::mem::offset_of!(PolychromeSprite, bounds), 10 * 4);
-        assert_eq!(std::mem::offset_of!(PolychromeSprite, tile), 22 * 4);
+        assert_eq!(std::mem::offset_of!(PolychromeSprite, color_kind), 10 * 4);
+        assert_eq!(std::mem::offset_of!(PolychromeSprite, color_params), 11 * 4);
+        assert_eq!(std::mem::offset_of!(PolychromeSprite, bounds), 24 * 4);
+        assert_eq!(std::mem::offset_of!(PolychromeSprite, tile), 36 * 4);
     }
 
     #[test]
