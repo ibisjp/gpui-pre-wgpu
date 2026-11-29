@@ -255,7 +255,7 @@ fn shape_point(i: u32) -> vec4<f32> {
 }
 
 fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
-    var cursor = instance_cursor(instance_id * 46u);
+    var cursor = instance_cursor(instance_id * 48u);
     return PolychromeSprite(
         read_word(&cursor),
         read_word(&cursor),
@@ -276,6 +276,8 @@ fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
         read_word(&cursor),
         read_word(&cursor),
         read_word(&cursor),
+        read_f32(&cursor),
+        read_f32(&cursor),
         read_bounds(&cursor),
         read_bounds(&cursor),
         read_corners(&cursor),
