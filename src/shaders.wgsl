@@ -1401,6 +1401,10 @@ struct PolychromeSprite {
     opacity: f32,
     rotation: f32,
     rotation_pad: u32,
+    uv_left: f32,
+    uv_top: f32,
+    uv_width: f32,
+    uv_height: f32,
     bounds: Bounds,
     content_mask: Bounds,
     corner_radii: Corners,
@@ -1438,6 +1442,7 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
     var out = PolySpriteVarying();
     out.position = to_device_position_impl(position);
+    unit_tile = vec2<f32>(sprite.uv_left, sprite.uv_top) + unit_tile * vec2<f32>(sprite.uv_width, sprite.uv_height);
     out.tile_position = to_tile_position(unit_tile, sprite.tile);
     out.sprite_id = instance_id;
     out.clip_distances = distance_from_clip_rect_impl(position, sprite.content_mask);
