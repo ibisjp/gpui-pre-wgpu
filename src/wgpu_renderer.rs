@@ -217,6 +217,63 @@ struct WgpuBindGroupLayouts {
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
 pub type GpuContext = Rc<RefCell<Option<WgpuContext>>>;
 
+/// The points of the outlines pictures are cut to (`gpui::ShapeTable`, K0119 B), as the picture sprites' shader reads them (group 1, binding 1): a storage buffer of
+/// vec4<f32>, or, where there are no storage buffers (WebGL2), a texture of the same bytes as uint texels, 1024 to a row.
+enum ShapePoints {
+    Storage(wgpu::Buffer),
+    Texture { _texture: wgpu::Texture, view: wgpu::TextureView },
+}
+
+const SHAPE_TEXTURE_WIDTH: u32 = 1024;
+
+impl ShapePoints {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, webgl: bool, points: &[[f32; 4]]) -> Self {
+        let placeholder = [[0.0f32; 4]; 1];
+        let data: &[[f32; 4]] = if points.is_empty() { &placeholder } else { points };
+        let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, std::mem::size_of_val(data)) };
+        if webgl {
+            let width = SHAPE_TEXTURE_WIDTH;
+            let height = (data.len() as u32).div_ceil(width).max(1);
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("shape_points_texture"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let mut padded = vec![0u8; (width * height) as usize * 16];
+            padded[..bytes.len()].copy_from_slice(bytes);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &padded,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: None },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            ShapePoints::Texture { _texture: texture, view }
+        } else {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shape_points_buffer"),
+                size: bytes.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytes);
+            ShapePoints::Storage(buffer)
+        }
+    }
+
+    fn resource(&self) -> wgpu::BindingResource<'_> {
+        match self {
+            ShapePoints::Storage(buffer) => buffer.as_entire_binding(),
+            ShapePoints::Texture { view, .. } => wgpu::BindingResource::TextureView(view),
+        }
+    }
+}
+
 enum InstanceData {
     Storage(wgpu::Buffer),
     // WebGL2 has no storage buffers. A uint texture keeps the records available to both shader
@@ -244,6 +301,9 @@ struct WgpuResources {
     globals_bind_group: wgpu::BindGroup,
     path_globals_bind_group: wgpu::BindGroup,
     instance_data: InstanceData,
+    /// The outlines' points and the version of the table they are of.
+    shape_points: ShapePoints,
+    shape_points_version: u64,
     path_intermediate_texture: Option<wgpu::Texture>,
     path_intermediate_view: Option<wgpu::TextureView>,
     path_msaa_texture: Option<wgpu::Texture>,
@@ -689,6 +749,8 @@ impl WgpuRenderer {
             *guard = Some(error.to_string());
         }));
 
+        let device_for_shapes = device.clone();
+        let queue_for_shapes = Arc::clone(&queue);
         let resources = WgpuResources {
             device,
             queue,
@@ -701,6 +763,8 @@ impl WgpuRenderer {
             globals_bind_group,
             path_globals_bind_group,
             instance_data,
+            shape_points: ShapePoints::new(&device_for_shapes, &queue_for_shapes, uses_webgl_instance_data, &[]),
+            shape_points_version: 0,
             // Defer intermediate texture creation to first draw call via ensure_intermediate_textures().
             // This avoids panics when the device/surface is in an invalid state during initialization.
             path_intermediate_texture: None,
@@ -792,9 +856,28 @@ impl WgpuRenderer {
             count: None,
         };
 
+        // The outlines' points the picture sprites read (K0119 B): a storage buffer, or a uint texture where there are no storage buffers.
+        let shape_points_entry = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: if uses_webgl_instance_data {
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                }
+            } else {
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                }
+            },
+            count: None,
+        };
         let instances = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("instances_layout"),
-            entries: &[instance_data_entry],
+            entries: &[instance_data_entry, shape_points_entry],
         });
 
         let texture = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1512,6 +1595,18 @@ impl WgpuRenderer {
         self.max_texture_size
     }
 
+    /// Make the outlines' points of the scene's table again when the table changed (before this frame's bind groups are made).
+    fn update_shape_points(&mut self, scene: &Scene) {
+        let (version, points) = scene.shape_table.points();
+        let uses_webgl = self.uses_webgl_instance_data;
+        let Some(resources) = self.resources.as_mut() else { return };
+        if resources.shape_points_version == version {
+            return;
+        }
+        resources.shape_points = ShapePoints::new(&resources.device, &resources.queue, uses_webgl, &points);
+        resources.shape_points_version = version;
+    }
+
     pub fn draw(&mut self, scene: &Scene) -> bool {
         #[cfg(target_family = "wasm")]
         if self.device_lost() {
@@ -1557,6 +1652,7 @@ impl WgpuRenderer {
         }
 
         self.atlas.before_frame();
+        self.update_shape_points(scene);
 
         // A headless renderer draws into its texture.
         let Some(surface) = self.resources().surface.as_ref() else {
@@ -2441,21 +2537,27 @@ impl WgpuRenderer {
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &resources.bind_group_layouts.instances,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: match &resources.instance_data {
-                        InstanceData::Storage(buffer) => {
-                            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer,
-                                offset,
-                                size: NonZeroU64::new(size),
-                            })
-                        }
-                        InstanceData::Texture { view, .. } => {
-                            wgpu::BindingResource::TextureView(view)
-                        }
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: match &resources.instance_data {
+                            InstanceData::Storage(buffer) => {
+                                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer,
+                                    offset,
+                                    size: NonZeroU64::new(size),
+                                })
+                            }
+                            InstanceData::Texture { view, .. } => {
+                                wgpu::BindingResource::TextureView(view)
+                            }
+                        },
                     },
-                }],
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: resources.shape_points.resource(),
+                    },
+                ],
             });
         Ok(InstanceBinding {
             bind_group,

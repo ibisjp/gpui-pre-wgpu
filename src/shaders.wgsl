@@ -1497,7 +1497,49 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
         pixel = center + vec2<f32>(local.x * c - local.y * s, local.x * s + local.y * c);
     }
     var distance = quad_sdf(pixel, sprite.bounds, sprite.corner_radii);
-    if ((sprite.flip & 4u) != 0u) {
+    if (sprite.shape_count > 0u) {
+        // Cut to an outline (a table range: a header, the points, a grid of cells, the cells' edge lists: see `ShapeTable`): the distance to the nearest edge of the pixel's
+        // cell, negative inside; inside by the even-odd rule from the middle of the cell's left side (inside or not as the table says) and the edges the way to the pixel crosses.
+        let header = shape_point(sprite.shape_start);
+        let point_count = u32(header.x);
+        let grid = u32(header.y);
+        let points0 = sprite.shape_start + 1u;
+        let cells0 = points0 + point_count;
+        let list0 = cells0 + grid * grid;
+        let origin = sprite.bounds.origin;
+        let size = vec2<f32>(sprite.bounds.size);
+        let u = (pixel - origin) / size;
+        let grid_f = f32(grid);
+        let cell = clamp(vec2<i32>(floor(u * grid_f)), vec2<i32>(0), vec2<i32>(i32(grid) - 1));
+        let cell_data = shape_point(cells0 + u32(cell.y) * grid + u32(cell.x));
+        let anchor = vec2<f32>(f32(cell.x) / grid_f, (f32(cell.y) + 0.5) / grid_f);
+        var inside = cell_data.z > 0.5;
+        var d = 1e20;
+        let edge_count = u32(cell_data.y);
+        for (var i = 0u; i < edge_count; i++) {
+            let k = u32(shape_point(list0 + u32(cell_data.x) + i).x);
+            let au = shape_point(points0 + k).xy;
+            let bu = shape_point(points0 + k + 1u).xy;
+            // Does the way from the cell's left side to the pixel cross this edge?
+            let r = u - anchor;
+            let s = bu - au;
+            let o1 = r.x * (au.y - anchor.y) - r.y * (au.x - anchor.x);
+            let o2 = r.x * (bu.y - anchor.y) - r.y * (bu.x - anchor.x);
+            let o3 = s.x * (anchor.y - au.y) - s.y * (anchor.x - au.x);
+            let o4 = s.x * (u.y - au.y) - s.y * (u.x - au.x);
+            if ((o1 > 0.0) != (o2 > 0.0) && (o3 > 0.0) != (o4 > 0.0)) { inside = !inside; }
+            let a = origin + au * size;
+            let b = origin + bu * size;
+            let e = b - a;
+            let w = pixel - a;
+            let q = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
+            d = min(d, dot(q, q));
+        }
+        var shape_distance = 1.0e4;
+        if (edge_count > 0u) { shape_distance = sqrt(d); }
+        if (inside) { shape_distance = -shape_distance; }
+        distance = shape_distance;
+    } else if ((sprite.flip & 4u) != 0u) {
         // Cut to the ellipse inscribed in the bounds: the distance to it, to the first order (f / |grad f| for f the ellipse's equation minus 1).
         let half_size = vec2<f32>(sprite.bounds.size) * 0.5;
         let q = (pixel - (sprite.bounds.origin + half_size)) / half_size;

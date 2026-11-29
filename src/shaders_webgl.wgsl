@@ -247,6 +247,13 @@ fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
     );
 }
 
+// The points of the outlines pictures are cut to (K0119 B): uint texels, 1024 to a row, the bits of the floats.
+@group(1) @binding(1) var t_shape_points: texture_2d<u32>;
+
+fn shape_point(i: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(textureLoad(t_shape_points, vec2<i32>(i32(i % 1024u), i32(i / 1024u)), 0));
+}
+
 fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
     var cursor = instance_cursor(instance_id * 46u);
     return PolychromeSprite(

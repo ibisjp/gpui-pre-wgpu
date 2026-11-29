@@ -12,6 +12,8 @@
 @group(1) @binding(0) var<storage, read> b_underlines: array<Underline>;
 @group(1) @binding(0) var<storage, read> b_mono_sprites: array<MonochromeSprite>;
 @group(1) @binding(0) var<storage, read> b_poly_sprites: array<PolychromeSprite>;
+// The points of the outlines pictures are cut to (K0119 B).
+@group(1) @binding(1) var<storage, read> b_shape_points: array<vec4<f32>>;
 
 fn load_quad(instance_id: u32) -> Quad {
     return b_quads[instance_id];
@@ -39,4 +41,8 @@ fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
 
 fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
     return b_poly_sprites[instance_id];
+}
+
+fn shape_point(i: u32) -> vec4<f32> {
+    return b_shape_points[i];
 }
