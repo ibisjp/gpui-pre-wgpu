@@ -2778,6 +2778,28 @@ impl WgpuRenderer {
         std::mem::take(&mut self.needs_redraw)
     }
 
+    /// Makes the renderer again over a new browser context (`WgpuContext::new_web` on the canvas of the window) after the device was lost or taken away (#323 (d)): the
+    /// pipelines, the offscreen passes and the surface are made again, and the sprite atlas the window holds is kept (the window has its handle) and emptied, to be filled as
+    /// the pictures are drawn again. The caller asks for a frame that draws it all.
+    ///
+    /// Added in ibisOffice's fork of gpui-pre-wgpu 0.3.6.
+    #[cfg(target_family = "wasm")]
+    pub fn recover_web(&mut self, context: &WgpuContext, surface: wgpu::Surface<'static>) -> anyhow::Result<()> {
+        let config = WgpuSurfaceConfig {
+            size: gpui::Size {
+                width: gpui::DevicePixels(self.surface_config.width as i32),
+                height: gpui::DevicePixels(self.surface_config.height as i32),
+            },
+            transparent: self.surface_config.alpha_mode != wgpu::CompositeAlphaMode::Opaque,
+            preferred_present_mode: Some(self.surface_config.present_mode),
+        };
+        self.resources = None;
+        self.atlas.handle_device_lost(context);
+        *self = Self::new_internal(None, context, Some(surface), config, None, self.atlas.clone())?;
+        log::info!("GPU recovery complete");
+        Ok(())
+    }
+
     /// Recovers from a lost GPU device by recreating the renderer with a new context.
     ///
     /// Call this after detecting `device_lost()` returns true.
