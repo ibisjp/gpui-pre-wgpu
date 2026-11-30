@@ -273,9 +273,10 @@ impl WgpuContext {
             let device_lost = Arc::clone(&device_lost);
             move |reason, message| {
                 log::error!("wgpu device lost: reason={reason:?}, message={message}");
-                if reason != wgpu::DeviceLostReason::Destroyed {
-                    device_lost.store(true, Ordering::Relaxed);
-                }
+                // The browser's device is taken away by the browser (`GPUDevice.destroy()` from outside, the GPU process restarted) as well as lost: the window makes
+                // a new one (`WgpuRenderer::recover_web`). The application destroys its own device only when it is dropped, with nothing left to draw.
+                // Modified by ibis inc. (ibisOffice #323 (d)).
+                device_lost.store(true, Ordering::Relaxed);
             }
         });
         log::info!(
