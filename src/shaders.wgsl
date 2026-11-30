@@ -1406,7 +1406,7 @@ struct PolychromeSprite {
     uv_width: f32,
     uv_height: f32,
     color_kind: u32,
-    color_params: array<f32, 12>,
+    color_params: array<f32, 16>,
     color_pad: u32,
     shape_start: u32,
     shape_count: u32,
@@ -1467,7 +1467,7 @@ fn soft_phi(z: f32) -> f32 {
 }
 
 // The color transform of a picture: a kind and its coefficients (ibis K0119 stage 3). A new transform is a new case here.
-fn apply_color_transform(kind: u32, p: array<f32, 12>, sample: vec4<f32>) -> vec4<f32> {
+fn apply_color_transform(kind: u32, p: array<f32, 16>, sample: vec4<f32>) -> vec4<f32> {
     if (kind == 1u) {
         // A 3 x 3 matrix (rows) and an offset on the straight colors (the sprite's colors are not multiplied by the alpha: `blend_color` does that where the target needs it); the alpha is kept.
         let rgb = sample.rgb;
@@ -1499,6 +1499,17 @@ fn apply_color_transform(kind: u32, p: array<f32, 12>, sample: vec4<f32>) -> vec
         let lift = saturate(p[5]);
         let paper = vec3<f32>(p[2], p[3], p[4]);
         return vec4<f32>(vec3<f32>(lift) + (1.0 - lift) * paper * (vec3<f32>(1.0) - ink) * (1.0 - k), sample.a);
+    }
+    if (kind == 5u) {
+        // A matrix (as kind 1) and an opacity from the color the pixel had before it (p 12..15: red, green, blue weights and a constant, kept between 0 and 1, multiply the alpha).
+        let rgb = sample.rgb;
+        var out_rgb = vec3<f32>(
+            p[0] * rgb.x + p[1] * rgb.y + p[2] * rgb.z,
+            p[3] * rgb.x + p[4] * rgb.y + p[5] * rgb.z,
+            p[6] * rgb.x + p[7] * rgb.y + p[8] * rgb.z);
+        out_rgb += vec3<f32>(p[9], p[10], p[11]);
+        let m = saturate(p[12] * rgb.x + p[13] * rgb.y + p[14] * rgb.z + p[15]);
+        return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), sample.a * m);
     }
     if (kind == 4u) {
         // A color changed into another (see `ColorTransform::color_change`): the nearer to the color (p 0..2), the more of the other (3..5); the same blend as the SVG filter this replaces.
