@@ -1500,6 +1500,19 @@ fn apply_color_transform(kind: u32, p: array<f32, 12>, sample: vec4<f32>) -> vec
         let paper = vec3<f32>(p[2], p[3], p[4]);
         return vec4<f32>(vec3<f32>(lift) + (1.0 - lift) * paper * (vec3<f32>(1.0) - ink) * (1.0 - k), sample.a);
     }
+    if (kind == 4u) {
+        // A color changed into another (see `ColorTransform::color_change`): the nearer to the color (p 0..2), the more of the other (3..5); the same blend as the SVG filter this replaces.
+        let nearness = min(abs(sample.rgb - vec3<f32>(p[0], p[1], p[2])) * p[6], vec3<f32>(1.0));
+        let m = saturate(nearness.x + nearness.y + nearness.z);
+        let swap_a = sample.a * (1.0 - m);
+        let keep_a = sample.a * m;
+        let out_a = swap_a + keep_a * (1.0 - swap_a);
+        if (out_a <= 0.0) {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+        let to = vec3<f32>(p[3], p[4], p[5]);
+        return vec4<f32>(clamp((to * swap_a + sample.rgb * keep_a * (1.0 - swap_a)) / out_a, vec3<f32>(0.0), vec3<f32>(1.0)), out_a);
+    }
     return sample;
 }
 
