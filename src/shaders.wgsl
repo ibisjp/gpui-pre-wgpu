@@ -1469,14 +1469,14 @@ fn soft_phi(z: f32) -> f32 {
 // The color transform of a picture: a kind and its coefficients (ibis K0119 stage 3). A new transform is a new case here.
 fn apply_color_transform(kind: u32, p: array<f32, 12>, sample: vec4<f32>) -> vec4<f32> {
     if (kind == 1u) {
-        // A 3 x 3 matrix (rows) and an offset; the colors are premultiplied by the alpha, so the offset is too.
+        // A 3 x 3 matrix (rows) and an offset on the straight colors (the sprite's colors are not multiplied by the alpha: `blend_color` does that where the target needs it); the alpha is kept.
         let rgb = sample.rgb;
         var out_rgb = vec3<f32>(
             p[0] * rgb.x + p[1] * rgb.y + p[2] * rgb.z,
             p[3] * rgb.x + p[4] * rgb.y + p[5] * rgb.z,
             p[6] * rgb.x + p[7] * rgb.y + p[8] * rgb.z);
-        out_rgb += vec3<f32>(p[9], p[10], p[11]) * sample.a;
-        return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(sample.a)), sample.a);
+        out_rgb += vec3<f32>(p[9], p[10], p[11]);
+        return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), sample.a);
     }
     if (kind == 2u) {
         // An opacity from the color: the weighted sum of red, green, blue and a constant, kept between 0 and 1, multiplies the alpha.
