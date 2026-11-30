@@ -1540,7 +1540,8 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
         let grid_f = f32(grid);
         let cell = clamp(vec2<i32>(floor(u * grid_f)), vec2<i32>(0), vec2<i32>(i32(grid) - 1));
         let cell_data = shape_point(cells0 + u32(cell.y) * grid + u32(cell.x));
-        let anchor = vec2<f32>(f32(cell.x) / grid_f, (f32(cell.y) + 0.5) / grid_f);
+        // The middle of the cell: the place its inside flag is for (the middle of its left side is on the edge of a rectangle's first column; modified by ibis inc.).
+        let anchor = vec2<f32>((f32(cell.x) + 0.5) / grid_f, (f32(cell.y) + 0.5) / grid_f);
         var inside = cell_data.z > 0.5;
         var d = 1e20;
         let edge_count = u32(cell_data.y);
