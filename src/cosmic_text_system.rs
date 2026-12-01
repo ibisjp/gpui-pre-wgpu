@@ -793,6 +793,7 @@ impl CosmicTextSystemState {
         let mut layout = LineLayout {
             font_size,
             len: text.len(),
+            ligatures: Vec::new(),
             ..Default::default()
         };
         let mut paragraph_start = 0;
@@ -954,6 +955,7 @@ impl CosmicTextSystemState {
                 descent: Pixels::ZERO,
                 runs: Vec::new(),
                 len: text.len(),
+                ligatures: Vec::new(),
             };
         };
 
@@ -1031,6 +1033,7 @@ impl CosmicTextSystemState {
             descent: layout.max_descent.into(),
             runs,
             len: text.len(),
+            ligatures: Vec::new(),
         }
     }
 
