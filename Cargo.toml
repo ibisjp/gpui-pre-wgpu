@@ -154,3 +154,8 @@ priority = -1
 [lints.rust.unexpected_cfgs]
 level = "allow"
 priority = 0
+
+# The shader tests of wgpu_renderer.rs parse and validate the WGSL (modified by ibis inc.: the dev-dependency was missing); the version wgpu uses.
+[dev-dependencies.naga]
+version = "29.0.4"
+features = ["wgsl-in"]

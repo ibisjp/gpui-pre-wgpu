@@ -1479,15 +1479,13 @@ mod tests {
         ));
         assert!(text_system.all_font_names().is_empty());
 
-        text_system.add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/lilex/Lilex-Regular.ttf"
-        ))])?;
+        let (Some(lilex), Some(lilex_bold)) = (lilex(), test_font("lilex/Lilex-Bold.ttf", "Lilex-Bold.ttf")) else {
+            return Ok(());
+        };
+        text_system.add_fonts(vec![lilex])?;
         assert_eq!(text_system.all_font_names(), ["Lilex"]);
 
-        text_system.add_fonts(vec![
-            Cow::Borrowed(IBM_PLEX),
-            Cow::Borrowed(include_bytes!("../../../assets/fonts/lilex/Lilex-Bold.ttf")),
-        ])?;
+        text_system.add_fonts(vec![ibm_plex(), lilex_bold])?;
         assert_eq!(text_system.all_font_names(), ["IBM Plex Sans", "Lilex"]);
         Ok(())
     }
@@ -1511,9 +1509,28 @@ mod tests {
         }
     }
 
-    const IBM_PLEX: &[u8] =
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
-    const LILEX: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
+    /// A font of the tests, read when the test runs (modified by ibis inc.: the fork lives in ibisOffice, where Zed's `assets/fonts` is not three folders up): from Zed's
+    /// layout (`../../assets/fonts/<zed_path>`) if it is there, else from the fonts ibisOffice ships (`crates/ibis-office-app/fonts/<app_file>`). `None` when neither has it:
+    /// a test that needs the font is left out.
+    fn test_font(zed_path: &str, app_file: &str) -> Option<Cow<'static, [u8]>> {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        [
+            manifest.join("../../assets/fonts").join(zed_path),
+            manifest.join("../../crates/ibis-office-app/fonts").join(app_file),
+        ]
+        .iter()
+        .find_map(|path| std::fs::read(path).ok())
+        .map(Cow::Owned)
+    }
+
+    fn ibm_plex() -> Cow<'static, [u8]> {
+        test_font("ibm-plex-sans/IBMPlexSans-Regular.ttf", "IBMPlexSans-Regular.ttf")
+            .expect("IBM Plex Sans (crates/ibis-office-app/fonts)")
+    }
+
+    fn lilex() -> Option<Cow<'static, [u8]>> {
+        test_font("lilex/Lilex-Regular.ttf", "Lilex-Regular.ttf")
+    }
 
     /// Every code point of `Bidi_Class=B`, each of which starts a new bidi
     /// paragraph and so can split one line into mixed-direction paragraphs.
@@ -1523,7 +1540,7 @@ mod tests {
 
     fn text_system() -> Result<CosmicTextSystem> {
         let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
-        text_system.add_fonts(vec![Cow::Borrowed(IBM_PLEX)])?;
+        text_system.add_fonts(vec![ibm_plex()])?;
         Ok(text_system)
     }
 
@@ -1622,8 +1639,11 @@ mod tests {
 
     #[test]
     fn requested_families_tell_a_named_face_from_an_implicit_one() -> Result<()> {
+        let Some(lilex) = lilex() else {
+            return Ok(());
+        };
         let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
-        text_system.add_fonts(vec![Cow::Borrowed(IBM_PLEX), Cow::Borrowed(LILEX)])?;
+        text_system.add_fonts(vec![ibm_plex(), lilex])?;
         let plain = text_system.font_id(&gpui::font("IBM Plex Sans"))?;
         let mono = text_system.font_id(&gpui::font("Lilex"))?;
         // A face loaded for another family is not one `plain` asked for ...
@@ -1710,7 +1730,10 @@ mod tests {
         ));
         let loaded_font_count = platform_text_system.0.read().loaded_fonts.len();
 
-        text_system.add_fonts(vec![Cow::Borrowed(LILEX)])?;
+        let Some(lilex) = lilex() else {
+            return Ok(());
+        };
+        text_system.add_fonts(vec![lilex])?;
 
         let refreshed_layout = window_text_system.shape_line(text, gpui::px(14.0), &runs, None);
         assert!(!std::ptr::eq::<LineLayout>(
