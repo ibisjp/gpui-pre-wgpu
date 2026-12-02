@@ -2,6 +2,7 @@
 // Modified by ibis inc. for ibisOffice (2026-11-23): `read_back_pass` (the pixels of an offscreen pass for `Window::read_back_offscreen`).
 // Modified by ibis inc. for ibisOffice (2026-11-08): offscreen passes and textured quads (a texture drawn through a 4x4 transform), on the storage-buffer and the WebGL2 paths alike.
 // Modified by ibis inc. for ibisOffice (2026-10-14): a renderer can draw into a texture instead of a window's surface; added `WgpuHeadlessRenderer` (drawing scenes into images without a window).
+// Modified by ibis inc. for ibisOffice (2026-12-03): the mesh pass's bind group layout that nothing read is no longer made (no warnings).
 use crate::{CompositorGpuHint, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -211,7 +212,6 @@ struct WgpuBindGroupLayouts {
     texture: wgpu::BindGroupLayout,
     surfaces: wgpu::BindGroupLayout,
     textured_quads: wgpu::BindGroupLayout,
-    textured_meshes: wgpu::BindGroupLayout,
 }
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
@@ -962,27 +962,12 @@ impl WgpuRenderer {
             }],
         });
 
-        let textured_meshes = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("textured_meshes_layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: NonZeroU64::new(std::mem::size_of::<TexturedMeshParams>() as u64),
-                },
-                count: None,
-            }],
-        });
-
         WgpuBindGroupLayouts {
             globals,
             instances,
             texture,
             surfaces,
             textured_quads,
-            textured_meshes,
         }
     }
 
