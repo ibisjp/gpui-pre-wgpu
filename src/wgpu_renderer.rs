@@ -2767,6 +2767,13 @@ impl WgpuRenderer {
         self.resources.take();
     }
 
+    /// Calls `callback` (on a thread of wgpu's) when the GPU has finished all the work submitted so far: the frame just drawn is then ready for the compositor.
+    /// Added by ibis inc. (ibisOffice K0133 item 20: Android's logo over the surface goes only when a frame with content is really ready; a frame that is
+    /// submitted is not on the screen yet, and the surface shows black until the first one is).
+    pub fn on_submitted_work_done(&self, callback: impl FnOnce() + Send + 'static) {
+        self.resources().queue.on_submitted_work_done(callback);
+    }
+
     /// Returns true if the GPU device was lost and recovery is needed.
     pub fn device_lost(&self) -> bool {
         self.device_lost.load(std::sync::atomic::Ordering::SeqCst)
