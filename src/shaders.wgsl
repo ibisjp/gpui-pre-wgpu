@@ -1527,6 +1527,39 @@ fn apply_color_transform(kind: u32, p: array<f32, 16>, sample: vec4<f32>) -> vec
     return sample;
 }
 
+// A texel of a picture with its grayscale and color transform.
+fn transformed_texel(sprite: PolychromeSprite, texel: vec2<i32>) -> vec4<f32> {
+    var c = textureLoad(t_sprite, texel, 0);
+    if (sprite.grayscale != 0u) {
+        c = vec4<f32>(vec3<f32>(dot(c.rgb, GRAYSCALE_FACTORS)), c.a);
+    }
+    return apply_color_transform(sprite.color_kind, sprite.color_params, c);
+}
+
+// The opacity of a color made transparent (kinds 2 and 5: a color cleared, a matrix with an opacity from the color) is worked out on each of the four texels before they are blended, as Office clears the picture's own pixels before it is scaled: blended first, the cleared color's neighbours mixed with it made a fringe of colors that are not cleared (ibis #365; modified by ibis inc.).
+// The four texels' colors are weighted by their opacity (premultiplied) and by the bilinear weights of `uv`, inside the tile.
+fn transformed_bilinear(sprite: PolychromeSprite, uv: vec2<f32>, atlas_size: vec2<f32>) -> vec4<f32> {
+    let lo = sprite.tile.bounds.origin;
+    let hi = lo + max(sprite.tile.bounds.size, vec2<i32>(1, 1)) - vec2<i32>(1, 1);
+    let p = uv * atlas_size - vec2<f32>(0.5);
+    let base = floor(p);
+    let f = p - base;
+    let i0 = vec2<i32>(base);
+    var sum = vec4<f32>(0.0);
+    for (var dy = 0; dy < 2; dy++) {
+        for (var dx = 0; dx < 2; dx++) {
+            let c = transformed_texel(sprite, clamp(i0 + vec2<i32>(dx, dy), lo, hi));
+            let wx = select(f.x, 1.0 - f.x, dx == 0);
+            let wy = select(f.y, 1.0 - f.y, dy == 0);
+            sum += vec4<f32>(c.rgb * c.a, c.a) * (wx * wy);
+        }
+    }
+    if (sum.a > 1e-6) {
+        return vec4<f32>(sum.rgb / sum.a, sum.a);
+    }
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     let sprite = load_poly_sprite(input.sprite_id);
@@ -1622,6 +1655,9 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
         color = vec4<f32>(vec3<f32>(grayscale), sample.a);
     }
     color = apply_color_transform(sprite.color_kind, sprite.color_params, color);
+    if (sprite.color_kind == 2u || sprite.color_kind == 5u) {
+        color = transformed_bilinear(sprite, clamp(input.tile_position, tile_min, max(tile_min, tile_max)), atlas_size);
+    }
     return blend_color(color, sprite.opacity * saturate(0.5 - distance) * soft_alpha);
 }
 
