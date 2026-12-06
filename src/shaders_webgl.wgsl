@@ -235,7 +235,8 @@ fn load_underline(instance_id: u32) -> Underline {
 }
 
 fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
-    var cursor = instance_cursor(instance_id * 28u);
+    // Modified by ibis inc. (#365): 36 words, the turned clip's two bounds last.
+    var cursor = instance_cursor(instance_id * 36u);
     return MonochromeSprite(
         read_word(&cursor),
         read_word(&cursor),
@@ -244,6 +245,8 @@ fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
         read_hsla(&cursor),
         read_atlas_tile(&cursor),
         read_transformation(&cursor),
+        read_bounds(&cursor),
+        read_bounds(&cursor),
     );
 }
 

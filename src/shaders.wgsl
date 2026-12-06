@@ -1341,6 +1341,9 @@ struct MonochromeSprite {
     color: Hsla,
     tile: AtlasTile,
     transformation: TransformationMatrix,
+    // Modified by ibis inc. (#365): the turned rectangle the sprite is cut to (gpui's TurnedClip: its middle and half sides, then the cosine and sine of its turn).
+    clip_box: Bounds,
+    clip_turn: Bounds,
 }
 
 
@@ -1349,6 +1352,21 @@ struct MonoSpriteVarying {
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
     @location(3) clip_distances: vec4<f32>,
+    @location(4) turned_distances: vec4<f32>,
+}
+
+// Modified by ibis inc. (#365): how far a corner of the sprite (where it is drawn) is inside each side of the turned rectangle it is cut to (a distance is linear in the
+// position, so it is interpolated exactly); all 1 when there is no cut (a half side below zero).
+fn distance_from_turned_clip(unit_vertex: vec2<f32>, bounds: Bounds, transform: TransformationMatrix, clip_box: Bounds, clip_turn: Bounds) -> vec4<f32> {
+    if (clip_box.size.x < 0.0 || clip_box.size.y < 0.0) {
+        return vec4<f32>(1.0);
+    }
+    let position = unit_vertex * vec2<f32>(bounds.size) + bounds.origin;
+    let p = transpose(transform.rotation_scale) * position + transform.translation;
+    let d = p - clip_box.origin;
+    let u = clip_turn.origin.x * d.x + clip_turn.origin.y * d.y;
+    let v = -clip_turn.origin.y * d.x + clip_turn.origin.x * d.y;
+    return vec4<f32>(clip_box.size.x + u, clip_box.size.x - u, clip_box.size.y + v, clip_box.size.y - v);
 }
 
 @vertex
@@ -1362,6 +1380,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
     out.color = hsla_to_rgba(sprite.color);
     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
+    out.turned_distances = distance_from_turned_clip(unit_vertex, sprite.bounds, sprite.transformation, sprite.clip_box, sprite.clip_turn);
     return out;
 }
 
@@ -1371,7 +1390,7 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
 
     // Alpha clip after using the derivatives.
-    if (any(input.clip_distances < vec4<f32>(0.0))) {
+    if (any(input.clip_distances < vec4<f32>(0.0)) || any(input.turned_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
     }
 
@@ -1385,7 +1404,7 @@ fn fs_mono_sprite_raw(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     let sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
 
     // Alpha clip after using the derivatives.
-    if (any(input.clip_distances < vec4<f32>(0.0))) {
+    if (any(input.clip_distances < vec4<f32>(0.0)) || any(input.turned_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
     }
 

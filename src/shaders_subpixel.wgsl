@@ -8,6 +8,9 @@ struct SubpixelSprite {
     color: Hsla,
     tile: AtlasTile,
     transformation: TransformationMatrix,
+    // Modified by ibis inc. (#365): the monochrome sprite's turned clip (always none here), so the two have one layout.
+    clip_box: Bounds,
+    clip_turn: Bounds,
 }
 @group(1) @binding(0) var<storage, read> b_subpixel_sprites: array<SubpixelSprite>;
 
