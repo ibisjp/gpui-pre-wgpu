@@ -1481,7 +1481,8 @@ fn apply_color_transform(kind: u32, p: array<f32, 16>, sample: vec4<f32>) -> vec
     if (kind == 2u) {
         // An opacity from the color: the weighted sum of red, green, blue and a constant, kept between 0 and 1, multiplies the alpha.
         // (Only the opacity changes, as the sprite's own opacity does: the colors are as they are.)
-        let m = saturate(p[0] * sample.r + p[1] * sample.g + p[2] * sample.b + p[3]);
+        // (`p[4]`: a transparency after it, ibisOffice #365.)
+        let m = saturate(p[0] * sample.r + p[1] * sample.g + p[2] * sample.b + p[3]) * (1.0 - p[4]);
         return vec4<f32>(sample.rgb, sample.a * m);
     }
     if (kind == 3u) {
