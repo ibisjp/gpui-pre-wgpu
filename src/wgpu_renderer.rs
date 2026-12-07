@@ -1,4 +1,5 @@
 // Modified by ibis inc. for ibisOffice (2026-12-07, GitHub issue #401): the GPU buffers and textures made are counted by label (`gpui::gpu_memory::made`), and those a frame stops using (replaced, or made for the frame only) are destroyed when it is submitted (`destroy_retired`): the browser's WebGPU frees nothing when one is dropped.
+// Modified by ibis inc. for ibisOffice (2026-12-08, GitHub issue #401): `frames_in_flight`, the frames submitted the GPU has not finished (the web window waits while it is high).
 // Modified by ibis inc. for ibisOffice (2026-12-08, GitHub issue #401): the instance data is bound whole by one bind group kept until the buffer or the outlines' table changes, and a texture's bind group is kept for its view (`kept_texture_bind_group`): they were made for every draw of every frame.
 // Modified by ibis inc. for ibisOffice (2026-11-29): the mesh pipelines' layout has the sprite texture at group 2, where the shader reads it (it was at group 1 since the meshes were batched).
 // Modified by ibis inc. for ibisOffice (2026-11-23): `read_back_pass` (the pixels of an offscreen pass for `Window::read_back_offscreen`).
@@ -470,6 +471,9 @@ pub struct WgpuRenderer {
     path_globals_offset: u64,
     gamma_offset: u64,
     instance_data_capacity: u64,
+    /// The frames submitted (`record_scene`) and those the GPU finished (#401: `frames_in_flight`).
+    frames_submitted: u64,
+    frames_done: Arc<std::sync::atomic::AtomicU64>,
     max_instance_data_size: u64,
     instance_data_alignment: u64,
     uses_webgl_instance_data: bool,
@@ -875,6 +879,8 @@ impl WgpuRenderer {
             path_globals_offset,
             gamma_offset,
             instance_data_capacity,
+            frames_submitted: 0,
+            frames_done: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             max_instance_data_size,
             instance_data_alignment,
             uses_webgl_instance_data,
@@ -2158,7 +2164,27 @@ impl WgpuRenderer {
         self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
+        self.frames_submitted += 1;
+        let done = Arc::clone(&self.frames_done);
+        self.resources().queue.on_submitted_work_done(move || {
+            done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
         Ok(())
+    }
+
+    /// The frames submitted that the GPU has not finished, after asking the device (#401: on WebGL2 a frame's uploads are copies in the program's memory until
+    /// its frame is done, and Firefox drew dozens of frames behind while a sheet was scrolled, hundreds of megabytes; the window waits while this is high).
+    pub fn frames_in_flight(&self) -> u64 {
+        if let Some(resources) = self.resources.as_ref() {
+            let _ = resources.device.poll(wgpu::PollType::Poll);
+        }
+        self.frames_submitted.saturating_sub(self.frames_done.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The frames the GPU may be behind: the surface's `desired_maximum_frame_latency`, which Vulkan, DX12 and Metal hold to (wgpu-types' `SurfaceConfiguration`:
+    /// the swapchain blocks past it) and OpenGL and the browser's surfaces do not (#401: the web window waits while `frames_in_flight` is above it).
+    pub fn max_frame_latency(&self) -> u64 {
+        u64::from(self.surface_config.desired_maximum_frame_latency)
     }
 
     fn draw_textured_meshes(&self, meshes: &[TexturedMesh], pass: &mut wgpu::RenderPass<'_>) {
