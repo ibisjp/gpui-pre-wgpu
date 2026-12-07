@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-07, GitHub issue #401): the GPU buffers and textures made are counted by label (`gpui::gpu_memory::made`), and those a frame stops using (replaced, or made for the frame only) are destroyed when it is submitted (`destroy_retired`): the browser's WebGPU frees nothing when one is dropped.
 // Modified by ibis inc. for ibisOffice (2026-11-29): the mesh pipelines' layout has the sprite texture at group 2, where the shader reads it (it was at group 1 since the meshes were batched).
 // Modified by ibis inc. for ibisOffice (2026-11-23): `read_back_pass` (the pixels of an offscreen pass for `Window::read_back_offscreen`).
 // Modified by ibis inc. for ibisOffice (2026-11-08): offscreen passes and textured quads (a texture drawn through a 4x4 transform), on the storage-buffer and the WebGL2 paths alike.
@@ -222,6 +223,7 @@ impl ShapePoints {
         if webgl {
             let width = SHAPE_TEXTURE_WIDTH;
             let height = (data.len() as u32).div_ceil(width).max(1);
+            // gpu-destroy: `update_shape_points` retires the table it replaces (destroyed when the frame is submitted).
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("shape_points_texture"),
                 size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -240,9 +242,11 @@ impl ShapePoints {
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: None },
                 wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             );
+            gpui::gpu_memory::made("shape_points_texture", u64::from(width * height) * 16);
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             ShapePoints::Texture { _texture: texture, view }
         } else {
+            // gpu-destroy: `update_shape_points` retires the table it replaces (destroyed when the frame is submitted).
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shape_points_buffer"),
                 size: bytes.len() as u64,
@@ -250,6 +254,7 @@ impl ShapePoints {
                 mapped_at_creation: false,
             });
             queue.write_buffer(&buffer, 0, bytes);
+            gpui::gpu_memory::made("shape_points_buffer", bytes.len() as u64);
             ShapePoints::Storage(buffer)
         }
     }
@@ -301,6 +306,33 @@ struct WgpuResources {
     offscreen_passes: HashMap<u32, OffscreenTexture>,
     /// Pooled `(buffer, bind_group)` pairs for `draw_textured_quads` so quads reuse uniform buffers across frames.
     textured_quad_uniform_pool: std::cell::RefCell<Vec<(wgpu::Buffer, wgpu::BindGroup)>>,
+    /// The buffers and textures this frame stopped using (replaced, or made for the frame only), destroyed when the frame is submitted (#401,
+    /// `destroy_retired`): the browser's WebGPU does nothing when one is dropped and keeps it until its garbage collection.
+    retired: std::cell::RefCell<Vec<Retired>>,
+}
+
+/// A buffer or texture let go, with the label it is counted under (`gpui::gpu_memory::destroyed`).
+enum Retired {
+    Buffer(wgpu::Buffer, &'static str),
+    Texture(wgpu::Texture, &'static str),
+}
+
+/// The bytes of a texture (all its samples; one level).
+fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let per_pixel = texture.format().block_copy_size(None).unwrap_or(4);
+    u64::from(texture.width()) * u64::from(texture.height()) * u64::from(per_pixel) * u64::from(texture.sample_count())
+}
+
+/// Destroys `texture` now (the device frees it when the frames submitted that use it are done), counted under `label`.
+fn destroy_texture(texture: &wgpu::Texture, label: &'static str) {
+    gpui::gpu_memory::destroyed(label, texture_bytes(texture));
+    texture.destroy();
+}
+
+/// Destroys `buffer` now, as `destroy_texture`.
+fn destroy_buffer(buffer: &wgpu::Buffer, label: &'static str) {
+    gpui::gpu_memory::destroyed(label, buffer.size());
+    buffer.destroy();
 }
 
 struct OffscreenTexture {
@@ -316,13 +348,33 @@ struct OffscreenTexture {
 }
 
 impl WgpuResources {
+    /// Puts a buffer this frame stopped using aside, to be destroyed when the frame is submitted.
+    fn retire_buffer(&self, buffer: wgpu::Buffer, label: &'static str) {
+        self.retired.borrow_mut().push(Retired::Buffer(buffer, label));
+    }
+
+    /// Puts a texture this frame stopped using aside, as `retire_buffer`.
+    fn retire_texture(&self, texture: wgpu::Texture, label: &'static str) {
+        self.retired.borrow_mut().push(Retired::Texture(texture, label));
+    }
+
+    /// Destroys what the frame just submitted stopped using (the device frees it when that frame is done).
+    fn destroy_retired(&self) {
+        for retired in self.retired.borrow_mut().drain(..) {
+            match retired {
+                Retired::Buffer(buffer, label) => destroy_buffer(&buffer, label),
+                Retired::Texture(texture, label) => destroy_texture(&texture, label),
+            }
+        }
+    }
+
     /// Configure the surface, or make the offscreen texture, at `config`'s size.
     fn configure(&mut self, config: &wgpu::SurfaceConfiguration) {
         match &self.surface {
             Some(surface) => surface.configure(&self.device, config),
             None => {
                 if let Some((texture, _)) = self.offscreen.take() {
-                    texture.destroy();
+                    destroy_texture(&texture, "offscreen");
                 }
                 self.offscreen = Some(Self::create_offscreen(&self.device, config));
             }
@@ -333,6 +385,7 @@ impl WgpuResources {
         device: &wgpu::Device,
         config: &wgpu::SurfaceConfiguration,
     ) -> (wgpu::Texture, wgpu::TextureView) {
+        // gpu-destroy: `configure` destroys the one it replaces.
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen"),
             size: wgpu::Extent3d {
@@ -347,15 +400,23 @@ impl WgpuResources {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        gpui::gpu_memory::made("offscreen", texture_bytes(&texture));
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         (texture, view)
     }
 
     fn invalidate_intermediate_textures(&mut self) {
-        self.offscreen_passes.clear();
-        self.path_intermediate_texture = None;
+        // Destroyed, not only dropped (#401): the device frees them when the frames that use them are done.
+        for (_, pass) in self.offscreen_passes.drain() {
+            destroy_texture(&pass.texture, "offscreen_pass");
+        }
+        if let Some(texture) = self.path_intermediate_texture.take() {
+            destroy_texture(&texture, "path_intermediate");
+        }
         self.path_intermediate_view = None;
-        self.path_msaa_texture = None;
+        if let Some(texture) = self.path_msaa_texture.take() {
+            destroy_texture(&texture, "path_msaa");
+        }
         self.path_msaa_view = None;
     }
 }
@@ -633,6 +694,7 @@ impl WgpuRenderer {
         let path_globals_offset = globals_size.next_multiple_of(uniform_alignment);
         let gamma_offset = (path_globals_offset + globals_size).next_multiple_of(uniform_alignment);
 
+        // gpu-destroy-ok: the globals, one buffer for the renderer's life.
         let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals_buffer"),
             size: gamma_offset + gamma_size,
@@ -668,6 +730,7 @@ impl WgpuRenderer {
                 .min(device.limits().max_storage_buffer_binding_size)
                 .min(MAX_INSTANCE_BUFFER_SIZE);
             let initial_capacity = (2 * 1024 * 1024).min(max_buffer_size);
+            // gpu-destroy: `grow_instance_data` retires it when it makes a bigger one.
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("instance_buffer"),
                 size: initial_capacity,
@@ -761,6 +824,7 @@ impl WgpuRenderer {
             path_msaa_view: None,
             offscreen_passes: HashMap::new(),
             textured_quad_uniform_pool: std::cell::RefCell::new(Vec::new()),
+            retired: std::cell::RefCell::new(Vec::new()),
         };
 
         Ok(Self {
@@ -970,6 +1034,7 @@ impl WgpuRenderer {
             .div_ceil(u64::from(width))
             .min(u64::from(max_texture_dimension))
             .max(1) as u32;
+        // gpu-destroy: `grow_instance_data` retires the one it replaces (destroyed when the frame is submitted).
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("instance_texture"),
             size: wgpu::Extent3d {
@@ -986,6 +1051,7 @@ impl WgpuRenderer {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let capacity = u64::from(width) * u64::from(height) * INSTANCE_TEXTURE_TEXEL_SIZE;
+        gpui::gpu_memory::made("instance_texture", capacity);
         (
             InstanceData::Texture {
                 texture,
@@ -1383,6 +1449,7 @@ impl WgpuRenderer {
         width: u32,
         height: u32,
     ) -> (wgpu::Texture, wgpu::TextureView) {
+        // gpu-destroy: `invalidate_intermediate_textures` destroys it (a resize, a lost surface).
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("path_intermediate"),
             size: wgpu::Extent3d {
@@ -1397,6 +1464,7 @@ impl WgpuRenderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
+        gpui::gpu_memory::made("path_intermediate", texture_bytes(&texture));
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         (texture, view)
     }
@@ -1411,6 +1479,7 @@ impl WgpuRenderer {
         if sample_count <= 1 {
             return None;
         }
+        // gpu-destroy: `invalidate_intermediate_textures` destroys it (a resize, a lost surface).
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("path_msaa"),
             size: wgpu::Extent3d {
@@ -1425,6 +1494,7 @@ impl WgpuRenderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
+        gpui::gpu_memory::made("path_msaa", texture_bytes(&texture));
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Some((texture, view))
     }
@@ -1462,12 +1532,7 @@ impl WgpuRenderer {
             }
 
             // Destroy old textures before allocating new ones to avoid GPU memory spikes
-            if let Some(ref texture) = resources.path_intermediate_texture {
-                texture.destroy();
-            }
-            if let Some(ref texture) = resources.path_msaa_texture {
-                texture.destroy();
-            }
+            resources.invalidate_intermediate_textures();
 
             resources.configure(&surface_config);
 
@@ -1576,7 +1641,11 @@ impl WgpuRenderer {
         if resources.shape_points_version == version {
             return;
         }
-        resources.shape_points = ShapePoints::new(&resources.device, &resources.queue, uses_webgl, &points);
+        let old = std::mem::replace(&mut resources.shape_points, ShapePoints::new(&resources.device, &resources.queue, uses_webgl, &points));
+        match old {
+            ShapePoints::Storage(buffer) => resources.retire_buffer(buffer, "shape_points_buffer"),
+            ShapePoints::Texture { _texture, .. } => resources.retire_texture(_texture, "shape_points_texture"),
+        }
         resources.shape_points_version = version;
     }
 
@@ -1745,6 +1814,7 @@ impl WgpuRenderer {
                 return existing.view.clone();
             }
         }
+        // gpu-destroy: `offscreen_pass_view` retires the one it replaces, `record_frame` the passes no longer drawn, `invalidate_intermediate_textures` all.
         let texture = resources.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen_pass"),
             size: wgpu::Extent3d {
@@ -1761,8 +1831,9 @@ impl WgpuRenderer {
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        gpui::gpu_memory::made("offscreen_pass", u64::from(size.0.max(1)) * u64::from(size.1.max(1)) * 4);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        resources.offscreen_passes.insert(
+        let replaced = resources.offscreen_passes.insert(
             id,
             OffscreenTexture {
                 texture,
@@ -1772,6 +1843,10 @@ impl WgpuRenderer {
                 _lease: gpui::gpu_memory::lease(gpui::gpu_memory::Kind::Offscreen, size.0.max(1) as usize * size.1.max(1) as usize * 4),
             },
         );
+        // The texture of the pass at the window's old size: destroyed when this frame is submitted.
+        if let Some(old) = replaced {
+            resources.retire_texture(old.texture, "offscreen_pass");
+        }
         view
     }
 
@@ -1789,12 +1864,14 @@ impl WgpuRenderer {
         };
         let (width, height) = (content.0.max(1), content.1.max(1));
         let bytes_per_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        // gpu-destroy: the mapping's callback destroys it when it has read it.
         let buffer = Arc::new(resources.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("offscreen_pass_read_back"),
             size: u64::from(bytes_per_row) * u64::from(height),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }));
+        gpui::gpu_memory::made("offscreen_read_back", buffer.size());
         let mut encoder = resources
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1832,6 +1909,7 @@ impl WgpuRenderer {
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 if result.is_err() {
+                    destroy_buffer(&mapped_buffer, "offscreen_read_back");
                     sender.complete(None);
                     return;
                 }
@@ -1854,6 +1932,7 @@ impl WgpuRenderer {
                 }
                 drop(mapped);
                 mapped_buffer.unmap();
+                destroy_buffer(&mapped_buffer, "offscreen_read_back");
                 sender.complete(Some(gpui::OffscreenPixels { width, height, rgba }));
             });
         #[cfg(not(target_family = "wasm"))]
@@ -1883,10 +1962,17 @@ impl WgpuRenderer {
                 self.read_back_pass(pass.id.0, content, readback);
             }
         }
-        self.resources_mut()
-            .offscreen_passes
-            .retain(|id, _| used.contains(id) || scene.retained_offscreens.iter().any(|r| r.0 == *id));
-        self.record_scene(scene, frame_view)
+        let resources = self.resources_mut();
+        let dropped: Vec<u32> = resources.offscreen_passes.keys().copied().filter(|id| !used.contains(id) && !scene.retained_offscreens.iter().any(|r| r.0 == *id)).collect();
+        for id in dropped {
+            if let Some(pass) = resources.offscreen_passes.remove(&id) {
+                resources.retire_texture(pass.texture, "offscreen_pass");
+            }
+        }
+        let recorded = self.record_scene(scene, frame_view);
+        // What this frame stopped using is destroyed now that it is submitted (#401).
+        self.resources().destroy_retired();
+        recorded
     }
 
     fn record_scene(&mut self, scene: &Scene, frame_view: &wgpu::TextureView) -> Result<()> {
@@ -2120,6 +2206,7 @@ impl WgpuRenderer {
         }
 
         let make_buffer = |label: &str, usage: wgpu::BufferUsages, bytes: &[u8]| {
+            // gpu-destroy: `draw_textured_meshes` retires it (made for this frame).
             let buffer = resources.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: bytes.len() as u64,
@@ -2127,6 +2214,7 @@ impl WgpuRenderer {
                 mapped_at_creation: false,
             });
             resources.queue.write_buffer(&buffer, 0, bytes);
+            gpui::gpu_memory::made("mesh", bytes.len() as u64);
             buffer
         };
         let vertex_buffer = make_buffer("mesh_vertices", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&all_vertices));
@@ -2155,6 +2243,9 @@ impl WgpuRenderer {
             }
             pass.draw_indexed(run.index_start..run.index_start + run.index_count, 0, 0..1);
         }
+        // Made for this frame only: destroyed when it is submitted.
+        resources.retire_buffer(vertex_buffer, "mesh");
+        resources.retire_buffer(index_buffer, "mesh");
     }
 
     fn draw_textured_quads(&self, quads: &[TexturedQuad], pass: &mut wgpu::RenderPass<'_>) {
@@ -2197,6 +2288,7 @@ impl WgpuRenderer {
                 pad: [0; 1],
             };
             if pool_index >= quad_pool.len() {
+                // gpu-destroy-ok: a uniform of the pool of textured quads, reused from frame to frame.
                 let buffer = resources.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("textured_quad_params"),
                     size: std::mem::size_of::<TexturedQuadParams>() as u64,
@@ -2213,6 +2305,7 @@ impl WgpuRenderer {
                             resource: buffer.as_entire_binding(),
                         }],
                     });
+                gpui::gpu_memory::made("textured_quad_params", std::mem::size_of::<TexturedQuadParams>() as u64);
                 quad_pool.push((buffer, params_group));
             }
             let (buffer, params_group) = &quad_pool[pool_index];
@@ -2646,21 +2739,31 @@ impl WgpuRenderer {
         // only subsequent writes land in the new allocation.
         let uses_webgl_instance_data = self.uses_webgl_instance_data;
         let resources = self.resources_mut();
-        if uses_webgl_instance_data {
+        let old = if uses_webgl_instance_data {
             let max_texture_dimension = resources.device.limits().max_texture_dimension_2d;
             let (instance_data, actual_capacity) =
                 Self::create_instance_texture(&resources.device, capacity, max_texture_dimension);
-            resources.instance_data = instance_data;
+            let old = std::mem::replace(&mut resources.instance_data, instance_data);
             self.instance_data_capacity = actual_capacity;
+            old
         } else {
-            resources.instance_data =
+            let old = std::mem::replace(&mut resources.instance_data,
+                // gpu-destroy: `grow_instance_data` retires the one it replaces (destroyed when the frame is submitted).
                 InstanceData::Storage(resources.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("instance_buffer"),
                     size: capacity,
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
-                }));
+                })));
+            gpui::gpu_memory::made("instance_buffer", capacity);
             self.instance_data_capacity = capacity;
+            old
+        };
+        // The bind groups made earlier in this frame use the old one: it is destroyed when the frame is submitted.
+        let resources = self.resources();
+        match old {
+            InstanceData::Storage(buffer) => resources.retire_buffer(buffer, "instance_buffer"),
+            InstanceData::Texture { texture, .. } => resources.retire_texture(texture, "instance_texture"),
         }
         Ok(())
     }
@@ -3145,6 +3248,7 @@ impl WgpuHeadlessRenderer {
             .context("no texture to read")?;
         let (width, height) = (texture.width(), texture.height());
         let bytes_per_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        // gpu-destroy: `read_back` destroys it when it has read it.
         let buffer = resources.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("offscreen_read_back"),
             size: u64::from(bytes_per_row) * u64::from(height),
@@ -3210,6 +3314,7 @@ impl WgpuHeadlessRenderer {
         }
         drop(mapped);
         buffer.unmap();
+        buffer.destroy();
         image::RgbaImage::from_raw(width, height, pixels).context("the image's size")
     }
 }

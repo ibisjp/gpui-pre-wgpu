@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-07, GitHub issue #401): an atlas texture no tile uses is destroyed (`destroy()`) when it is let go, not left to the browser's garbage collection; the textures made and destroyed are counted.
 // Modified by ibis inc. (ibisOffice K0120): a picture wider or taller than 128 px has a texture of its own, of its own size, freed when the picture goes;
 // the graphics memory of the atlas is recorded by the region each tile takes, not by the whole texture.
 use anyhow::{Context as _, Result};
@@ -179,6 +180,10 @@ impl AtlasBackend for WgpuAtlasTextures {
                 self.pending_uploads
                     .retain(|upload| upload.id != texture.id);
                 list.free_list.push(local);
+                // ibis (#401): given back at once; the browser's WebGPU does nothing when a texture is dropped, and keeps it until its garbage collection. The frames
+                // already submitted that drew from it finish first (a destroyed texture is freed when the device is done with it).
+                gpui::gpu_memory::destroyed("atlas", texture_bytes(&texture.texture));
+                texture.texture.destroy();
             } else {
                 *texture_slot = Some(texture);
             }
@@ -235,6 +240,7 @@ impl WgpuAtlasTextures {
             AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
         };
 
+        // gpu-destroy: `remove` destroys a texture no tile uses any more; a cleared atlas's go with the device.
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
             size: wgpu::Extent3d {
@@ -251,6 +257,7 @@ impl WgpuAtlasTextures {
         });
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        gpui::gpu_memory::made("atlas", texture_bytes(&texture));
 
         let texture_list = if raw { &mut self.storage.raw_coverage_textures } else { &mut self.storage[kind] };
         let index = texture_list.free_list.pop();
@@ -382,6 +389,12 @@ impl ops::Index<AtlasTextureId> for WgpuAtlasStorage {
         let (list, index) = self.list_of(id);
         list.textures[index].as_ref().expect("texture must exist")
     }
+}
+
+/// The bytes of a texture's one level (the atlas's textures have no mipmaps).
+fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let per_pixel = texture.format().block_copy_size(None).unwrap_or(4);
+    u64::from(texture.width()) * u64::from(texture.height()) * u64::from(per_pixel)
 }
 
 struct WgpuAtlasTexture {
