@@ -1,4 +1,5 @@
 // Modified by ibis inc. for ibisOffice (2026-12-07, GitHub issue #401): the GPU buffers and textures made are counted by label (`gpui::gpu_memory::made`), and those a frame stops using (replaced, or made for the frame only) are destroyed when it is submitted (`destroy_retired`): the browser's WebGPU frees nothing when one is dropped.
+// Modified by ibis inc. for ibisOffice (2026-12-08, GitHub issue #401): the instance data is bound whole by one bind group kept until the buffer or the outlines' table changes, and a texture's bind group is kept for its view (`kept_texture_bind_group`): they were made for every draw of every frame.
 // Modified by ibis inc. for ibisOffice (2026-11-29): the mesh pipelines' layout has the sprite texture at group 2, where the shader reads it (it was at group 1 since the meshes were batched).
 // Modified by ibis inc. for ibisOffice (2026-11-23): `read_back_pass` (the pixels of an offscreen pass for `Window::read_back_offscreen`).
 // Modified by ibis inc. for ibisOffice (2026-11-08): offscreen passes and textured quads (a texture drawn through a 4x4 transform), on the storage-buffer and the WebGL2 paths alike.
@@ -178,11 +179,11 @@ struct WgpuPipelines {
 /// One frame allocation of instance data, ready to bind.
 struct InstanceBinding {
     bind_group: wgpu::BindGroup,
-    /// Index of the allocation's first instance within the bound data. Always
-    /// zero on the storage-buffer path, where the binding offset already
-    /// positions the array; on the WebGL texture path the shader indexes the
-    /// shared instance texture absolutely, so draws must offset their
-    /// instance (or vertex) ranges by this value.
+    /// Index of the allocation's first instance within the bound data: the shader indexes the whole instance buffer (or the WebGL texture) absolutely, so
+    /// draws offset their instance (or vertex) ranges by this value. (Modified by ibis inc., #401: the storage-buffer path bound each allocation at its offset,
+    /// a new bind group for every allocation of every frame; the browser's WebGPU keeps a bind group until its garbage collection, and Firefox's graphics
+    /// memory grew by gigabytes while a sheet was scrolled. The whole buffer is bound now, by one bind group made again only when the buffer or the
+    /// outlines' table changes.)
     first_instance: u32,
 }
 
@@ -309,6 +310,12 @@ struct WgpuResources {
     /// The buffers and textures this frame stopped using (replaced, or made for the frame only), destroyed when the frame is submitted (#401,
     /// `destroy_retired`): the browser's WebGPU does nothing when one is dropped and keeps it until its garbage collection.
     retired: std::cell::RefCell<Vec<Retired>>,
+    /// The bind group of the whole instance data and the outlines' points (#401), with the `instance_generation` and `shape_points_version` it was made for.
+    instance_bind_group: std::cell::RefCell<Option<((u64, u64), wgpu::BindGroup)>>,
+    /// Counted up when the instance data is made again (`grow_instance_data`).
+    instance_generation: u64,
+    /// The bind groups of the textures drawn from, by view (`kept_texture_bind_group`, #401).
+    atlas_bind_groups: std::cell::RefCell<Vec<(wgpu::TextureView, wgpu::BindGroup)>>,
 }
 
 /// A buffer or texture let go, with the label it is counted under (`gpui::gpu_memory::destroyed`).
@@ -356,6 +363,35 @@ impl WgpuResources {
     /// Puts a texture this frame stopped using aside, as `retire_buffer`.
     fn retire_texture(&self, texture: wgpu::Texture, label: &'static str) {
         self.retired.borrow_mut().push(Retired::Texture(texture, label));
+    }
+
+    /// The bind group of the whole instance data and the outlines' points, made again only when either changed (#401).
+    fn instance_bind_group(&self, label: &str) -> wgpu::BindGroup {
+        let key = (self.instance_generation, self.shape_points_version);
+        if let Some((made_for, group)) = self.instance_bind_group.borrow().as_ref() {
+            if *made_for == key {
+                return group.clone();
+            }
+        }
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.bind_group_layouts.instances,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: match &self.instance_data {
+                        InstanceData::Storage(buffer) => buffer.as_entire_binding(),
+                        InstanceData::Texture { view, .. } => wgpu::BindingResource::TextureView(view),
+                    },
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.shape_points.resource(),
+                },
+            ],
+        });
+        *self.instance_bind_group.borrow_mut() = Some((key, group.clone()));
+        group
     }
 
     /// Destroys what the frame just submitted stopped using (the device frees it when that frame is done).
@@ -825,6 +861,9 @@ impl WgpuRenderer {
             offscreen_passes: HashMap::new(),
             textured_quad_uniform_pool: std::cell::RefCell::new(Vec::new()),
             retired: std::cell::RefCell::new(Vec::new()),
+            instance_bind_group: std::cell::RefCell::new(None),
+            instance_generation: 0,
+            atlas_bind_groups: std::cell::RefCell::new(Vec::new()),
         };
 
         Ok(Self {
@@ -2158,7 +2197,7 @@ impl WgpuRenderer {
             }
             texture_bind_groups
                 .entry(mesh.texture.0)
-                .or_insert_with(|| self.create_texture_bind_group("offscreen_texture_bind_group", &offscreen.view));
+                .or_insert_with(|| self.kept_texture_bind_group(&offscreen.view));
             let (kx, ky) = (
                 offscreen.content.0 as f32 / offscreen.size.0.max(1) as f32,
                 offscreen.content.1 as f32 / offscreen.size.1.max(1) as f32,
@@ -2266,7 +2305,7 @@ impl WgpuRenderer {
             };
             let texture = texture_bind_groups
                 .entry(quad.texture.0)
-                .or_insert_with(|| self.create_texture_bind_group("offscreen_texture_bind_group", &offscreen.view));
+                .or_insert_with(|| self.kept_texture_bind_group(&offscreen.view));
             // The pass is drawn in the top left of its (window-sized) texture: the quad's part of it, in that.
             let (kx, ky) = (
                 offscreen.content.0 as f32 / offscreen.size.0.max(1) as f32,
@@ -2361,6 +2400,24 @@ impl WgpuRenderer {
         })
     }
 
+    /// The bind group of a texture drawn from (the atlas's, an offscreen pass's, the paths' intermediate), made once for its view (#401: it was made for every
+    /// draw of every frame, and the browser's WebGPU keeps a bind group until its garbage collection). Past `TEXTURE_BIND_GROUPS_KEPT` they are all let go (a
+    /// texture freed leaves its own behind until then).
+    fn kept_texture_bind_group(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        const TEXTURE_BIND_GROUPS_KEPT: usize = 64;
+        let resources = self.resources();
+        if let Some((_, group)) = resources.atlas_bind_groups.borrow().iter().find(|(v, _)| v == view) {
+            return group.clone();
+        }
+        let group = self.create_texture_bind_group("texture_bind_group", view);
+        let mut kept = resources.atlas_bind_groups.borrow_mut();
+        if kept.len() >= TEXTURE_BIND_GROUPS_KEPT {
+            kept.clear();
+        }
+        kept.push((view.clone(), group.clone()));
+        group
+    }
+
     fn create_texture_bind_group(
         &self,
         label: &str,
@@ -2416,8 +2473,7 @@ impl WgpuRenderer {
             return;
         }
         let texture_info = self.atlas.get_texture_info(texture_id);
-        let texture =
-            self.create_texture_bind_group("atlas_texture_bind_group", &texture_info.view);
+        let texture = self.kept_texture_bind_group(&texture_info.view);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
         pass.set_bind_group(1, &sprite_instances.bind_group, &[]);
@@ -2466,10 +2522,7 @@ impl WgpuRenderer {
         };
         let instances =
             self.write_instance_binding("path_sprites_bind_group", instance_offset, &sprites)?;
-        let texture = self.create_texture_bind_group(
-            "path_intermediate_texture_bind_group",
-            &path_intermediate_view,
-        );
+        let texture = self.kept_texture_bind_group(&path_intermediate_view);
         let resources = self.resources();
         pass.set_pipeline(&resources.pipelines.paths);
         pass.set_bind_group(0, &resources.globals_bind_group, &[]);
@@ -2574,7 +2627,8 @@ impl WgpuRenderer {
                 size.next_multiple_of(INSTANCE_TEXTURE_TEXEL_SIZE),
             )
         } else {
-            (self.instance_data_alignment.max(1), size)
+            // The whole buffer is bound (#401): an allocation starts on a whole instance, which the draws index from (`first_instance`).
+            (least_common_multiple(wgpu::COPY_BUFFER_ALIGNMENT, stride), size)
         };
         let mut offset = (*instance_offset).next_multiple_of(alignment);
         if offset + allocation_size > self.instance_data_capacity {
@@ -2583,11 +2637,7 @@ impl WgpuRenderer {
         }
         *instance_offset = offset + allocation_size;
 
-        let first_instance = if self.uses_webgl_instance_data {
-            u32::try_from(offset / stride).context("instance index exceeds u32 range")?
-        } else {
-            0
-        };
+        let first_instance = u32::try_from(offset / stride).context("instance index exceeds u32 range")?;
 
         let resources = self.resources();
         if !data.is_empty() {
@@ -2598,33 +2648,7 @@ impl WgpuRenderer {
                 }
             }
         }
-        let bind_group = resources
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &resources.bind_group_layouts.instances,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: match &resources.instance_data {
-                            InstanceData::Storage(buffer) => {
-                                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer,
-                                    offset,
-                                    size: NonZeroU64::new(size),
-                                })
-                            }
-                            InstanceData::Texture { view, .. } => {
-                                wgpu::BindingResource::TextureView(view)
-                            }
-                        },
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: resources.shape_points.resource(),
-                    },
-                ],
-            });
+        let bind_group = resources.instance_bind_group(label);
         Ok(InstanceBinding {
             bind_group,
             first_instance,
@@ -2760,6 +2784,7 @@ impl WgpuRenderer {
             old
         };
         // The bind groups made earlier in this frame use the old one: it is destroyed when the frame is submitted.
+        self.resources_mut().instance_generation += 1;
         let resources = self.resources();
         match old {
             InstanceData::Storage(buffer) => resources.retire_buffer(buffer, "instance_buffer"),
