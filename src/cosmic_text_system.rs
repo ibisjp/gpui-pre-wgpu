@@ -1,3 +1,5 @@
+// Modified by ibis inc. for ibisOffice (2026-12-10): words already shaped are kept (cosmic-text's `shape-run-cache`, trimmed every
+// `SHAPE_RUN_TRIM_EVERY` lines), so a sheet of Japanese text no longer builds a harfrust shape plan for nearly every character (#418).
 // Modified by ibis inc. for ibisOffice (2026-11-18): a system face with no 'm' glyph is kept when it is a colour font (an emoji font such as Noto Color Emoji).
 // Modified by ibis inc. for ibisOffice (2026-11-17): a face added by `add_fonts` is loaded without an 'm' glyph (the system's fonts are checked as before).
 // Modified by ibis inc. for ibisOffice (2026-10-14): implemented `PlatformTextSystem::font_data`.
@@ -70,7 +72,17 @@ struct CosmicTextSystemState {
     /// The faces `add_fonts` gave (the application's own fonts, as against the system's): they are loaded without an 'm' glyph too
     /// (modified by ibis inc.; see `load_family`).
     added_faces: collections::HashSet<cosmic_text::fontdb::ID>,
+    /// Lines laid out since the shaped words were last trimmed (modified by ibis inc.; see `SHAPE_RUN_TRIM_EVERY`).
+    lines_since_trim: u32,
 }
+
+/// How many lines are laid out between trims of the shaped words cosmic-text keeps (modified by ibis inc., #418). cosmic-text breaks a
+/// line into words at every break opportunity (every character of Japanese text) and shapes each word apart; harfrust needs a shape plan
+/// for each font and script, and cosmic-text keeps only six of them, so text mixing kanji, kana and Latin in two fonts built a plan for
+/// almost every character (a workbook of 66 sheets took a minute to open in the browser). Its `shape-run-cache` keeps each word's
+/// glyphs (in font units, for every size) by the word and its attributes; words not used in the last `SHAPE_RUN_KEEP_TRIMS` trims go.
+const SHAPE_RUN_TRIM_EVERY: u32 = 4096;
+const SHAPE_RUN_KEEP_TRIMS: u64 = 4;
 
 /// Serif (mincho) or sans (gothic) design of a face. A request for one class must never fall back to a face of the other
 /// (a gothic request drawn in IPAmj Mincho, K0017).
@@ -218,6 +230,7 @@ impl CosmicTextSystem {
             missing_glyph_sink: None,
             font_files: HashMap::default(),
             added_faces: Default::default(),
+            lines_since_trim: 0,
         }))
     }
 
@@ -239,6 +252,7 @@ impl CosmicTextSystem {
             missing_glyph_sink: None,
             font_files: HashMap::default(),
             added_faces: Default::default(),
+            lines_since_trim: 0,
         }))
     }
 }
@@ -777,6 +791,11 @@ impl CosmicTextSystemState {
 
     #[profiling::function]
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
+        self.lines_since_trim += 1;
+        if self.lines_since_trim >= SHAPE_RUN_TRIM_EVERY {
+            self.lines_since_trim = 0;
+            self.font_system.shape_run_cache.trim(SHAPE_RUN_KEEP_TRIMS);
+        }
         if contains_paragraph_separator(text) {
             self.layout_line_with_separators(text, font_size, font_runs)
         } else {

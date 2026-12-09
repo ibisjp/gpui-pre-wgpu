@@ -63,6 +63,8 @@ package = "gpui-pre-collections"
 
 [dependencies.cosmic-text]
 version = "0.19.0"
+# Modified by ibis inc. for ibisOffice (2026-12-10): words already shaped are kept (#418; see `cosmic_text_system.rs`).
+features = ["shape-run-cache"]
 
 [dependencies.etagere]
 version = "0.2"
